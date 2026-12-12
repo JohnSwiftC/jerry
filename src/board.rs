@@ -18,6 +18,29 @@ pub enum Piece {
     BlackKing,
 }
 
+impl Piece {
+    /// FEN-style symbol: uppercase for white, lowercase for black, '.' for empty.
+    fn symbol(self) -> char {
+        match self {
+            Piece::Empty => '.',
+
+            Piece::WhitePawn => 'P',
+            Piece::WhiteBishop => 'B',
+            Piece::WhiteKnight => 'N',
+            Piece::WhiteRook => 'R',
+            Piece::WhiteQueen => 'Q',
+            Piece::WhiteKing => 'K',
+
+            Piece::BlackPawn => 'p',
+            Piece::BlackBishop => 'b',
+            Piece::BlackKnight => 'n',
+            Piece::BlackRook => 'r',
+            Piece::BlackQueen => 'q',
+            Piece::BlackKing => 'k',
+        }
+    }
+}
+
 pub enum Turn {
     White,
     Black,
@@ -25,7 +48,7 @@ pub enum Turn {
 
 // might be fun to ensure the board state is cache aligned because it perfectly fits
 // in a line, later problem
-struct Board {
+pub struct Board {
     state: [Piece; 64],
 
     turn: Turn,
@@ -43,7 +66,7 @@ impl Board {
         Ok(())
     }
 
-    fn new() -> Result<Self, String> {
+    pub fn new() -> Result<Self, String> {
         let mut board = Self {
             state: [Piece::Empty; 64],
             turn: Turn::White,
@@ -76,5 +99,24 @@ impl Board {
         board.insert(7, 4, Piece::BlackKing)?;
 
         Ok(board)
+    }
+}
+
+impl std::fmt::Display for Board {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for row in (0..8).rev() {
+            write!(f, "{} ", row + 1)?;
+            for col in 0..8 {
+                write!(f, " {}", self.state[row * 8 + col].symbol())?;
+            }
+            writeln!(f)?;
+        }
+        writeln!(f, "   a b c d e f g h")?;
+
+        let turn = match self.turn {
+            Turn::White => "white",
+            Turn::Black => "black",
+        };
+        return write!(f, "{} to move", turn);
     }
 }
