@@ -55,6 +55,25 @@ impl Board {
         }
 
         board.insert(0, 0, Piece::WhiteRook)?;
+        board.insert(0, 7, Piece::WhiteRook)?;
+        board.insert(7, 0, Piece::BlackRook)?;
+        board.insert(7, 7, Piece::BlackRook)?;
+
+        board.insert(0, 1, Piece::WhiteKnight)?;
+        board.insert(0, 6, Piece::WhiteKnight)?;
+        board.insert(7, 1, Piece::BlackKnight)?;
+        board.insert(7, 6, Piece::BlackKnight)?;
+
+        board.insert(0, 2, Piece::WhiteBishop)?;
+        board.insert(0, 5, Piece::WhiteBishop)?;
+        board.insert(7, 2, Piece::BlackBishop)?;
+        board.insert(7, 5, Piece::BlackBishop)?;
+
+        board.insert(0, 3, Piece::WhiteQueen)?;
+        board.insert(7, 3, Piece::BlackQueen)?;
+
+        board.insert(0, 4, Piece::WhiteKing)?;
+        board.insert(7, 4, Piece::BlackKing)?;
 
         Ok(board)
     }
