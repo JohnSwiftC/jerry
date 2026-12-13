@@ -1,6 +1,6 @@
-mod board;
+pub mod chess;
 
-use board::Board;
+use chess::Board;
 
 fn main() {
     let board = Board::new().unwrap();

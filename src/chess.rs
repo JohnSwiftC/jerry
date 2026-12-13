@@ -46,6 +46,11 @@ pub enum Turn {
     Black,
 }
 
+#[derive(Debug)]
+pub enum BoardError {
+    InvalidLocation(u8, u8),
+}
+
 // might be fun to ensure the board state is cache aligned because it perfectly fits
 // in a line, later problem
 pub struct Board {
@@ -55,10 +60,10 @@ pub struct Board {
 }
 
 impl Board {
-    fn insert(&mut self, row: usize, col: usize, piece: Piece) -> Result<(), String> {
-        let index = row * 8 + col;
+    fn insert(&mut self, row: u8, col: u8, piece: Piece) -> Result<(), BoardError> {
+        let index = row as usize * 8 + col as usize;
         if index >= 64 {
-            return Err(format!("invalid location: {} {}", row, col));
+            return Err(BoardError::InvalidLocation(row, col));
         }
 
         self.state[index] = piece;
@@ -66,7 +71,7 @@ impl Board {
         Ok(())
     }
 
-    pub fn new() -> Result<Self, String> {
+    pub fn new() -> Result<Self, BoardError> {
         let mut board = Self {
             state: [Piece::Empty; 64],
             turn: Turn::White,
@@ -100,6 +105,31 @@ impl Board {
 
         Ok(board)
     }
+
+    fn piece_at(&self, row: u8, col: u8) -> Result<Piece, BoardError> {
+        let index = row as usize * 8 + col as usize;
+
+        if index >= 64 {
+            Err(BoardError::InvalidLocation(row, col))
+        } else {
+            Ok(self.state[index])
+        }
+    }
+
+    // TODO: needs a legality check
+    fn make_move(&mut self, move_played: Move) -> Result<(), BoardError> {
+        let (from_row, from_col) = move_played.from;
+        let (to_row, to_col) = move_played.to;
+
+        self.insert(from_row, from_col, Piece::Empty)?;
+        self.insert(to_row, to_col, move_played.piece_moved)?;
+
+        Ok(())
+    }
+
+    fn undo_move(&mut self, move_played: Move) -> Result<(), BoardError> {
+        Ok(())
+    }
 }
 
 impl std::fmt::Display for Board {
@@ -119,4 +149,11 @@ impl std::fmt::Display for Board {
         };
         return write!(f, "{} to move", turn);
     }
+}
+
+struct Move {
+    piece_moved: Piece,
+    from: (u8, u8),
+    to: (u8, u8),
+    piece_taken: Option<Piece>,
 }
