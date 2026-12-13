@@ -128,6 +128,15 @@ impl Board {
     }
 
     fn undo_move(&mut self, move_played: Move) -> Result<(), BoardError> {
+        let (from_row, from_col) = move_played.from;
+        let (to_row, to_col) = move_played.to;
+
+        self.insert(from_row, from_col, move_played.piece_moved)?;
+
+        let piece_replaced = move_played.piece_taken.unwrap_or(Piece::Empty);
+
+        self.insert(to_row, to_col, piece_replaced)?;
+
         Ok(())
     }
 }
