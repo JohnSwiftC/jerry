@@ -149,6 +149,19 @@ impl CastlingRights {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Draw {
+    Repetition,
+    FiftyMoves,
+    InsufficientMaterial,
+}
+
+fn row_or_col_off_board(mv: Move) -> bool {
+    [mv.from.0, mv.from.1, mv.to.0, mv.to.1]
+        .iter()
+        .any(|&coordinate| coordinate >= 8)
+}
+
 fn castle_rook_cols(king_to_col: u8) -> (u8, u8) {
     if king_to_col == 6 { (7, 5) } else { (0, 3) }
 }
@@ -161,7 +174,31 @@ pub struct Board {
     turn: Turn,
     castling: CastlingRights,
     en_passant: Option<(u8, u8)>,
+    halfmove_clock: u32,
+    piece_hash: u64,
+    earlier_positions: Vec<u64>,
 }
+
+const fn random_keys<const N: usize>(mut seed: u64) -> [u64; N] {
+    let mut keys = [0; N];
+    let mut i = 0;
+
+    while i < N {
+        seed = seed.wrapping_add(0x9E3779B97F4A7C15);
+        let mut key = seed;
+        key = (key ^ (key >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        key = (key ^ (key >> 27)).wrapping_mul(0x94D049BB133111EB);
+        keys[i] = key ^ (key >> 31);
+        i += 1;
+    }
+
+    keys
+}
+
+const PIECE_KEYS: [u64; 13 * 64] = random_keys(1);
+const CASTLING_KEYS: [u64; 4] = random_keys(2);
+const EN_PASSANT_KEYS: [u64; 8] = random_keys(3);
+const BLACK_TO_MOVE_KEY: u64 = random_keys::<1>(4)[0];
 
 impl Board {
     fn insert(&mut self, row: u8, col: u8, piece: Piece) -> Result<(), BoardError> {
@@ -169,7 +206,10 @@ impl Board {
             return Err(BoardError::InvalidLocation(row, col));
         }
 
-        self.state[row as usize * 8 + col as usize] = piece;
+        let index = row as usize * 8 + col as usize;
+        self.piece_hash ^= PIECE_KEYS[self.state[index] as usize * 64 + index]
+            ^ PIECE_KEYS[piece as usize * 64 + index];
+        self.state[index] = piece;
 
         Ok(())
     }
@@ -180,6 +220,9 @@ impl Board {
             turn: Turn::White,
             castling: CastlingRights::ALL,
             en_passant: None,
+            halfmove_clock: 0,
+            piece_hash: 0,
+            earlier_positions: Vec::new(),
         };
 
         for i in 0..8 {
@@ -240,6 +283,11 @@ impl Board {
             _ => move_played.piece_moved,
         };
 
+        if row_or_col_off_board(move_played) {
+            return Err(BoardError::InvalidLocation(to_row, to_col));
+        }
+        self.earlier_positions.push(self.hash());
+
         self.insert(from_row, from_col, Piece::Empty)?;
         self.insert(to_row, to_col, piece_placed)?;
 
@@ -259,6 +307,12 @@ impl Board {
             Some(((from_row + to_row) / 2, from_col))
         } else {
             None
+        };
+
+        self.halfmove_clock = if is_pawn || move_played.piece_taken.is_some() {
+            0
+        } else {
+            self.halfmove_clock + 1
         };
 
         self.castling.revoke_for_square(move_played.from);
@@ -294,10 +348,108 @@ impl Board {
 
         self.castling = move_played.prev_castling;
         self.en_passant = move_played.prev_en_passant;
+        self.halfmove_clock = move_played.prev_halfmove_clock;
+        self.earlier_positions.pop();
 
         self.turn = self.turn.opposite();
 
         Ok(())
+    }
+
+    fn capturable_en_passant(&self) -> Option<(u8, u8)> {
+        let (row, col) = self.en_passant?;
+        let (pawn, pawn_row) = match self.turn {
+            Turn::White => (Piece::WhitePawn, row as i8 - 1),
+            Turn::Black => (Piece::BlackPawn, row as i8 + 1),
+        };
+
+        [-1, 1]
+            .iter()
+            .any(|dc| self.get(pawn_row, col as i8 + dc) == Some(pawn))
+            .then_some((row, col))
+    }
+
+    pub fn hash(&self) -> u64 {
+        let mut hash = self.piece_hash;
+
+        if self.turn == Turn::Black {
+            hash ^= BLACK_TO_MOVE_KEY;
+        }
+
+        let rights = [
+            self.castling.white_kingside,
+            self.castling.white_queenside,
+            self.castling.black_kingside,
+            self.castling.black_queenside,
+        ];
+        for (held, key) in rights.iter().zip(CASTLING_KEYS) {
+            if *held {
+                hash ^= key;
+            }
+        }
+
+        if let Some((_, col)) = self.capturable_en_passant() {
+            hash ^= EN_PASSANT_KEYS[col as usize];
+        }
+
+        hash
+    }
+
+    pub fn make_null_move(&mut self) -> Option<(u8, u8)> {
+        self.earlier_positions.push(self.hash());
+        self.turn = self.turn.opposite();
+        self.en_passant.take()
+    }
+
+    pub fn undo_null_move(&mut self, en_passant: Option<(u8, u8)>) {
+        self.en_passant = en_passant;
+        self.turn = self.turn.opposite();
+        self.earlier_positions.pop();
+    }
+
+    pub fn repetitions(&self) -> usize {
+        let current = self.hash();
+
+        1 + self
+            .earlier_positions
+            .iter()
+            .rev()
+            .take(self.halfmove_clock as usize)
+            .filter(|earlier| **earlier == current)
+            .count()
+    }
+
+    pub fn halfmove_clock(&self) -> u32 {
+        self.halfmove_clock
+    }
+
+    pub fn is_insufficient_material(&self) -> bool {
+        let mut minor_pieces = 0;
+
+        for (_, _, piece) in self.pieces() {
+            match piece {
+                Piece::WhiteKing | Piece::BlackKing => {}
+                Piece::WhiteKnight
+                | Piece::BlackKnight
+                | Piece::WhiteBishop
+                | Piece::BlackBishop => minor_pieces += 1,
+                _ => return false,
+            }
+        }
+
+        minor_pieces <= 1
+    }
+
+    pub fn draw(&self) -> Option<Draw> {
+        if self.repetitions() >= 3 {
+            Some(Draw::Repetition)
+        } else if self.halfmove_clock >= 100 {
+            Some(Draw::FiftyMoves)
+        } else if self.is_insufficient_material() {
+            Some(Draw::InsufficientMaterial)
+        } else {
+            None
+        }
     }
 
     fn get(&self, row: i8, col: i8) -> Option<Piece> {
@@ -471,6 +623,7 @@ impl Board {
             kind,
             prev_castling: self.castling,
             prev_en_passant: self.en_passant,
+            prev_halfmove_clock: self.halfmove_clock,
         }
     }
 
@@ -692,6 +845,20 @@ pub struct Move {
     pub kind: MoveKind,
     prev_castling: CastlingRights,
     prev_en_passant: Option<(u8, u8)>,
+    prev_halfmove_clock: u32,
+}
+
+impl std::fmt::Display for Move {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (row, col) in [self.from, self.to] {
+            write!(f, "{}{}", (b'a' + col) as char, row + 1)?;
+        }
+
+        match self.kind {
+            MoveKind::Promotion(piece) => write!(f, "{}", piece.symbol().to_ascii_lowercase()),
+            _ => Ok(()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -704,6 +871,9 @@ mod tests {
             turn,
             castling: CastlingRights::NONE,
             en_passant: None,
+            halfmove_clock: 0,
+            piece_hash: 0,
+            earlier_positions: Vec::new(),
         }
     }
 
@@ -761,8 +931,15 @@ mod tests {
         board
     }
 
-    fn snapshot(board: &Board) -> (String, CastlingRights, Option<(u8, u8)>) {
-        (board.to_string(), board.castling, board.en_passant)
+    fn snapshot(board: &Board) -> (String, CastlingRights, Option<(u8, u8)>, u32, usize, u64) {
+        (
+            board.to_string(),
+            board.castling,
+            board.en_passant,
+            board.halfmove_clock,
+            board.earlier_positions.len(),
+            board.hash(),
+        )
     }
 
     fn assert_perft(fen: &str, expected: &[u64]) {
@@ -1004,5 +1181,129 @@ mod tests {
 
         board.undo_move(capture).unwrap();
         assert_eq!(snapshot(&board), before);
+    }
+
+    #[test]
+    fn threefold_repetition() {
+        let mut board = Board::new().unwrap();
+        assert_eq!(board.repetitions(), 1);
+
+        for mv in ["g1f3", "g8f6", "f3g1", "f6g8"] {
+            play(&mut board, mv);
+        }
+        assert_eq!(board.repetitions(), 2);
+        assert_eq!(board.draw(), None);
+
+        for mv in ["g1f3", "g8f6", "f3g1"] {
+            play(&mut board, mv);
+        }
+        let last = board.play_move((5, 5), (7, 6), None).unwrap();
+        assert_eq!(board.repetitions(), 3);
+        assert_eq!(board.draw(), Some(Draw::Repetition));
+
+        board.undo_move(last).unwrap();
+        assert_eq!(board.repetitions(), 2);
+        assert_eq!(board.draw(), None);
+    }
+
+    #[test]
+    fn pawn_moves_and_captures_break_repetition() {
+        let mut board = Board::new().unwrap();
+        for mv in ["g1f3", "g8f6", "f3g1", "f6g8", "e2e4"] {
+            play(&mut board, mv);
+        }
+        assert_eq!(board.halfmove_clock(), 0);
+
+        for mv in ["g8f6", "g1f3", "f6g8", "f3g1"] {
+            play(&mut board, mv);
+        }
+        assert_eq!(board.halfmove_clock(), 4);
+        assert_eq!(board.repetitions(), 2);
+
+        play(&mut board, "g8f6");
+        play(&mut board, "e4e5");
+        play(&mut board, "f6e4");
+        play(&mut board, "d2d3");
+        play(&mut board, "e4f2");
+        assert_eq!(board.halfmove_clock(), 0);
+        assert_eq!(board.repetitions(), 1);
+    }
+
+    #[test]
+    fn fifty_move_rule() {
+        let mut board = from_fen("4k3/8/8/8/8/8/8/R3K3 w - -");
+        board.halfmove_clock = 99;
+        assert_eq!(board.draw(), None);
+
+        let mv = board.play_move((0, 0), (0, 1), None).unwrap();
+        assert_eq!(board.draw(), Some(Draw::FiftyMoves));
+
+        board.undo_move(mv).unwrap();
+        assert_eq!(board.halfmove_clock(), 99);
+        assert_eq!(board.draw(), None);
+    }
+
+    #[test]
+    fn insufficient_material() {
+        for (fen, insufficient) in [
+            ("4k3/8/8/8/8/8/8/4K3 w - -", true),
+            ("4k3/8/8/8/8/8/8/4KN2 w - -", true),
+            ("4kb2/8/8/8/8/8/8/4K3 w - -", true),
+            ("4kb2/8/8/8/8/8/8/4KN2 w - -", false),
+            ("4k3/8/8/8/8/8/4P3/4K3 w - -", false),
+            ("4k3/8/8/8/8/8/8/R3K3 w - -", false),
+        ] {
+            let board = from_fen(fen);
+            assert_eq!(board.is_insufficient_material(), insufficient, "{fen}");
+        }
+
+        assert_eq!(
+            from_fen("4k3/8/8/8/8/8/8/4K3 w - -").draw(),
+            Some(Draw::InsufficientMaterial)
+        );
+    }
+
+    fn played(moves: &[&str]) -> Board {
+        let mut board = Board::new().unwrap();
+        for mv in moves {
+            play(&mut board, mv);
+        }
+        board
+    }
+
+    #[test]
+    fn hash_depends_on_the_position_not_the_move_order() {
+        let one = played(&["g1f3", "g8f6", "b1c3", "b8c6"]);
+        let other = played(&["b1c3", "b8c6", "g1f3", "g8f6"]);
+        assert_eq!(one.hash(), other.hash());
+        assert_ne!(one.hash(), Board::new().unwrap().hash());
+    }
+
+    #[test]
+    fn hash_sees_turn_castling_and_en_passant() {
+        let start = Board::new().unwrap();
+
+        let rook_shuffled = played(&["h2h4", "h7h5", "h1h2", "h8h7", "h2h1", "h7h8"]);
+        let pawns_only = played(&["h2h4", "h7h5"]);
+        assert_eq!(rook_shuffled.to_string(), pawns_only.to_string());
+        assert_ne!(rook_shuffled.hash(), pawns_only.hash());
+
+        let mut passed = played(&["g1f3", "g8f6", "f3g1", "f6g8"]);
+        assert_eq!(passed.hash(), start.hash());
+        let en_passant = passed.make_null_move();
+        assert_ne!(passed.hash(), start.hash());
+        passed.undo_null_move(en_passant);
+        assert_eq!(passed.hash(), start.hash());
+
+        let capturable = from_fen("4k3/8/8/8/3pP3/8/8/4K3 b - e3");
+        let not_capturable = from_fen("4k3/8/8/8/3pP3/8/8/4K3 b - -");
+        assert_ne!(capturable.hash(), not_capturable.hash());
+    }
+
+    #[test]
+    fn hash_matches_a_board_built_from_scratch() {
+        let played = played(&["e2e4", "c7c5", "g1f3"]);
+        let built = from_fen("rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq -");
+        assert_eq!(played.hash(), built.hash());
     }
 }
