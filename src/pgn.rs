@@ -66,6 +66,10 @@ pub fn find_move(board: &mut Board, san: &str) -> Option<Move> {
     let san = san.trim_end_matches(['+', '#', '!', '?']);
     let mut legal = board.legal_moves().into_iter();
 
+    if let Some(mv) = legal.clone().find(|mv| mv.to_string() == san) {
+        return Some(mv);
+    }
+
     let castle_col = match san {
         "O-O" | "0-0" => Some(6),
         "O-O-O" | "0-0-0" => Some(2),
