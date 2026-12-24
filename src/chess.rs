@@ -20,7 +20,7 @@ pub enum Piece {
 
 impl Piece {
     /// FEN-style symbol: uppercase for white, lowercase for black, '.' for empty.
-    fn symbol(self) -> char {
+    pub fn symbol(self) -> char {
         match self {
             Piece::Empty => '.',
 
@@ -41,7 +41,7 @@ impl Piece {
     }
 
     /// Which side owns this piece, None for an empty square.
-    fn color(self) -> Option<Turn> {
+    pub fn color(self) -> Option<Turn> {
         match self {
             Piece::Empty => None,
 
@@ -209,6 +209,18 @@ impl Board {
         board.insert(7, 4, Piece::BlackKing)?;
 
         Ok(board)
+    }
+
+    pub fn turn(&self) -> Turn {
+        self.turn
+    }
+
+    pub fn pieces(&self) -> impl Iterator<Item = (u8, u8, Piece)> + '_ {
+        self.state
+            .iter()
+            .enumerate()
+            .filter(|(_, piece)| **piece != Piece::Empty)
+            .map(|(index, piece)| ((index / 8) as u8, (index % 8) as u8, *piece))
     }
 
     fn piece_at(&self, row: u8, col: u8) -> Result<Piece, BoardError> {

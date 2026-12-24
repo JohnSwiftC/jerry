@@ -1,0 +1,14 @@
+pawns 0.2532413
+knights 0.6145562
+bishops 0.639592
+rooks 0.9448905
+queens 1.9191862
+bishop_pair 0.15018196
+pawn_advance 0.0372701
+center_pawns -0.019020705
+doubled_pawns -0.11742594
+passed_pawns 0.06470107
+central_knights 0.12271878
+rooks_on_open_files 0.17168094
+king_shelter 0.1002321
+tempo 0.07691579
