@@ -254,8 +254,123 @@ impl Board {
         Ok(board)
     }
 
+    pub fn from_fen(fen: &str) -> Result<Self, String> {
+        let fields: Vec<&str> = fen.split_whitespace().collect();
+        if fields.len() < 4 {
+            return Err(
+                "a position needs pieces, side to move, castling and en passant".to_string(),
+            );
+        }
+
+        let mut board = Self {
+            state: [Piece::Empty; 64],
+            turn: Turn::White,
+            castling: CastlingRights::NONE,
+            en_passant: None,
+            halfmove_clock: 0,
+            piece_hash: 0,
+            earlier_positions: Vec::new(),
+        };
+
+        let ranks: Vec<&str> = fields[0].split('/').collect();
+        if ranks.len() != 8 {
+            return Err(format!("expected 8 ranks, found {}", ranks.len()));
+        }
+
+        for (rank_index, rank) in ranks.iter().enumerate() {
+            let row = 7 - rank_index as u8;
+            let mut col = 0;
+
+            for ch in rank.chars() {
+                if let Some(skip) = ch.to_digit(10) {
+                    col += skip as u8;
+                    continue;
+                }
+
+                let piece = match ch {
+                    'P' => Piece::WhitePawn,
+                    'B' => Piece::WhiteBishop,
+                    'N' => Piece::WhiteKnight,
+                    'R' => Piece::WhiteRook,
+                    'Q' => Piece::WhiteQueen,
+                    'K' => Piece::WhiteKing,
+                    'p' => Piece::BlackPawn,
+                    'b' => Piece::BlackBishop,
+                    'n' => Piece::BlackKnight,
+                    'r' => Piece::BlackRook,
+                    'q' => Piece::BlackQueen,
+                    'k' => Piece::BlackKing,
+                    _ => return Err(format!("unknown piece {ch}")),
+                };
+
+                let is_pawn = matches!(piece, Piece::WhitePawn | Piece::BlackPawn);
+                if is_pawn && (row == 0 || row == 7) {
+                    return Err("pawns cannot stand on the first or last rank".to_string());
+                }
+
+                board
+                    .insert(row, col, piece)
+                    .map_err(|_| format!("rank {} is too long", row + 1))?;
+                col += 1;
+            }
+
+            if col != 8 {
+                return Err(format!("rank {} does not have 8 squares", row + 1));
+            }
+        }
+
+        for king in [Piece::WhiteKing, Piece::BlackKing] {
+            if board.state.iter().filter(|piece| **piece == king).count() != 1 {
+                return Err("each side needs exactly one king".to_string());
+            }
+        }
+
+        board.turn = match fields[1] {
+            "w" => Turn::White,
+            "b" => Turn::Black,
+            other => return Err(format!("side to move must be w or b, not {other}")),
+        };
+
+        if fields[2] != "-" && !fields[2].chars().all(|ch| "KQkq".contains(ch)) {
+            return Err(format!("bad castling rights {}", fields[2]));
+        }
+        board.castling = CastlingRights {
+            white_kingside: fields[2].contains('K'),
+            white_queenside: fields[2].contains('Q'),
+            black_kingside: fields[2].contains('k'),
+            black_queenside: fields[2].contains('q'),
+        };
+
+        if fields[3] != "-" {
+            let square = fields[3].as_bytes();
+            let valid = square.len() == 2
+                && (b'a'..=b'h').contains(&square[0])
+                && (square[1] == b'3' || square[1] == b'6');
+            if !valid {
+                return Err(format!("bad en passant square {}", fields[3]));
+            }
+            board.en_passant = Some((square[1] - b'1', square[0] - b'a'));
+        }
+
+        if let Some(clock) = fields.get(4) {
+            board.halfmove_clock = clock
+                .parse()
+                .map_err(|_| format!("bad halfmove clock {clock}"))?;
+        }
+
+        if board.in_check(board.turn.opposite()) {
+            return Err("the side that just moved is still in check".to_string());
+        }
+
+        Ok(board)
+    }
+
     pub fn turn(&self) -> Turn {
         self.turn
+    }
+
+    pub fn castling(&self) -> CastlingRights {
+        self.castling
     }
 
     pub fn pieces(&self) -> impl Iterator<Item = (u8, u8, Piece)> + '_ {
@@ -878,57 +993,7 @@ mod tests {
     }
 
     fn from_fen(fen: &str) -> Board {
-        let mut fields = fen.split(' ');
-        let mut board = empty_board(Turn::White);
-
-        for (i, rank) in fields.next().unwrap().split('/').enumerate() {
-            let row = 7 - i as u8;
-            let mut col = 0;
-
-            for ch in rank.chars() {
-                if let Some(skip) = ch.to_digit(10) {
-                    col += skip as u8;
-                    continue;
-                }
-
-                let piece = match ch {
-                    'P' => Piece::WhitePawn,
-                    'B' => Piece::WhiteBishop,
-                    'N' => Piece::WhiteKnight,
-                    'R' => Piece::WhiteRook,
-                    'Q' => Piece::WhiteQueen,
-                    'K' => Piece::WhiteKing,
-                    'p' => Piece::BlackPawn,
-                    'b' => Piece::BlackBishop,
-                    'n' => Piece::BlackKnight,
-                    'r' => Piece::BlackRook,
-                    'q' => Piece::BlackQueen,
-                    'k' => Piece::BlackKing,
-                    _ => panic!("bad fen piece {ch}"),
-                };
-                board.insert(row, col, piece).unwrap();
-                col += 1;
-            }
-        }
-
-        if fields.next().unwrap() == "b" {
-            board.turn = Turn::Black;
-        }
-
-        let rights = fields.next().unwrap();
-        board.castling = CastlingRights {
-            white_kingside: rights.contains('K'),
-            white_queenside: rights.contains('Q'),
-            black_kingside: rights.contains('k'),
-            black_queenside: rights.contains('q'),
-        };
-
-        let en_passant = fields.next().unwrap().as_bytes();
-        if en_passant != b"-" {
-            board.en_passant = Some((en_passant[1] - b'1', en_passant[0] - b'a'));
-        }
-
-        board
+        Board::from_fen(fen).unwrap()
     }
 
     fn snapshot(board: &Board) -> (String, CastlingRights, Option<(u8, u8)>, u32, usize, u64) {
@@ -1305,5 +1370,42 @@ mod tests {
         let played = played(&["e2e4", "c7c5", "g1f3"]);
         let built = from_fen("rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq -");
         assert_eq!(played.hash(), built.hash());
+    }
+
+    #[test]
+    fn from_fen_reads_a_full_position() {
+        let board = Board::from_fen("r3k2r/8/8/3pP3/8/8/8/R3K2R w Kq d6 12 30").unwrap();
+
+        assert_eq!(board.turn(), Turn::White);
+        assert_eq!(board.halfmove_clock(), 12);
+        assert_eq!(board.en_passant, Some((5, 3)));
+        assert!(board.castling.white_kingside && board.castling.black_queenside);
+        assert!(!board.castling.white_queenside && !board.castling.black_kingside);
+        assert_eq!(board.piece_at(4, 4).unwrap(), Piece::WhitePawn);
+
+        let start = Board::from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+        assert_eq!(start.unwrap().hash(), Board::new().unwrap().hash());
+    }
+
+    #[test]
+    fn from_fen_rejects_broken_positions() {
+        for fen in [
+            "",
+            "8/8/8/8/8/8/8/8 w - -",
+            "4k3/8/8/8/8/8/8/4K3",
+            "4k3/8/8/8/8/8/8 w - -",
+            "4k3/8/8/8/8/8/8/4K2 w - -",
+            "4k3/8/8/8/8/8/8/4K4 w - -",
+            "4k3/8/8/8/8/8/8/4KK2 w - -",
+            "4k3/8/8/8/8/8/8/4KX2 w - -",
+            "P3k3/8/8/8/8/8/8/4K3 w - -",
+            "4k3/8/8/8/8/8/8/4K3 x - -",
+            "4k3/8/8/8/8/8/8/4K3 w Z -",
+            "4k3/8/8/8/8/8/8/4K3 w - e5",
+            "4k3/8/8/8/8/8/8/4K3 w - - many",
+            "4k3/8/8/8/8/8/8/R3K2r b - -",
+        ] {
+            assert!(Board::from_fen(fen).is_err(), "{fen}");
+        }
     }
 }

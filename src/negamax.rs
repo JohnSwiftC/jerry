@@ -352,23 +352,12 @@ pub fn best_move(board: &mut Board, model: &Model, depth: u32) -> Option<(Move, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::eval::FEATURES;
     use crate::pgn;
 
     fn material_model() -> Model {
         let mut model = Model::zeros();
-        for (name, weight) in [
-            ("pawns", 1.0),
-            ("knights", 3.0),
-            ("bishops", 3.0),
-            ("rooks", 5.0),
-            ("queens", 9.0),
-        ] {
-            let index = FEATURES
-                .iter()
-                .position(|(feature, _)| *feature == name)
-                .unwrap();
-            model.weights[index] = weight;
+        for (slot, weight) in [1.0, 3.0, 3.0, 5.0, 9.0].into_iter().enumerate() {
+            model.set("material", slot, weight);
         }
         model
     }

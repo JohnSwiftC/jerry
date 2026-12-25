@@ -1,0 +1,302 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>jerry</title>
+<style>
+  body { font-family: sans-serif; background: #222; color: #ddd; display: flex; flex-direction: column; align-items: center; }
+  #board { display: grid; grid-template-columns: repeat(8, 64px); border: 4px solid #111; }
+  .square { width: 64px; height: 64px; font-size: 46px; line-height: 64px; text-align: center; cursor: pointer; user-select: none; }
+  .light { background: #e8d5b0; }
+  .dark { background: #a97c50; }
+  .white { color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000; }
+  .black { color: #000; }
+  .selected { outline: 4px solid #2a7; outline-offset: -4px; }
+  .target { box-shadow: inset 0 0 0 6px rgba(40, 170, 110, 0.6); }
+  .last { filter: brightness(1.25); }
+  #controls { margin: 12px; display: flex; gap: 8px; align-items: center; }
+  #status { margin: 12px; min-height: 1.5em; }
+  #moves { max-width: 520px; color: #999; font-family: monospace; }
+  #palette { display: none; margin: 0 12px 12px; gap: 4px; align-items: center; flex-wrap: wrap; justify-content: center; max-width: 620px; }
+  .tool { min-width: 36px; height: 36px; line-height: 36px; padding: 0 4px; font-size: 26px; text-align: center; background: #555; border-radius: 4px; cursor: pointer; user-select: none; }
+  .tool.word { font-size: 14px; color: #ddd; }
+  .tool.chosen { outline: 3px solid #2a7; }
+</style>
+<h2>jerry</h2>
+<div id="controls">
+  <button onclick="newGame('white')">new game as white</button>
+  <button onclick="newGame('black')">new game as black</button>
+  <button onclick="undo()">undo</button>
+  <button onclick="flip()">flip board</button>
+  <button id="edit" onclick="toggleEdit()">set up position</button>
+  <label>depth <input id="depth" type="number" min="1" step="1" value="4" style="width: 4em"></label>
+</div>
+<div style="margin: 0 12px 12px">
+  <input id="fen" placeholder="optional start position (FEN), used by the next new game" style="width: 30em">
+</div>
+<div id="palette"></div>
+<div id="board"></div>
+<div id="status"></div>
+<div id="moves"></div>
+<script>
+const GLYPHS = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
+let game = null;
+let me = "white";
+let selected = null;
+let busy = false;
+let flipped = false;
+let start = "";
+let engineMovedFirst = false;
+let thinking = false;
+let editing = false;
+let editBoard = [];
+let editTurn = "w";
+let tool = "move";
+let picked = null;
+const START_BOARD = "rnbqkbnrpppppppp................................PPPPPPPPRNBQKBNR";
+const EMPTY_BOARD = ".".repeat(64);
+
+async function send(moves, reply) {
+  busy = true;
+  thinking = reply;
+  render();
+  const response = await fetch("/", {
+    method: "POST",
+    body: JSON.stringify({ moves, reply, fen: start, depth: parseInt(document.getElementById("depth").value) || 4 }),
+  });
+  const data = await response.json();
+  busy = false;
+  if (data.error) {
+    render();
+    document.getElementById("status").textContent = "error: " + data.error;
+    return false;
+  }
+  game = data;
+  selected = null;
+  render();
+  return true;
+}
+
+async function playMove(move) {
+  await send([...game.moves, move], false);
+  if (game.status === "playing" && game.turn !== me) {
+    await send(game.moves, true);
+  }
+}
+
+function flip() {
+  flipped = !flipped;
+  render();
+}
+
+function toggleEdit() {
+  if (busy) return;
+  editing = !editing;
+  if (editing) {
+    editBoard = (game ? game.board : START_BOARD).split("");
+    editTurn = game && game.turn === "black" ? "b" : "w";
+    tool = "move";
+    picked = null;
+  }
+  render();
+}
+
+function setTool(name) {
+  tool = name;
+  picked = null;
+  render();
+}
+
+function setEditBoard(cells) {
+  editBoard = cells.split("");
+  picked = null;
+  render();
+}
+
+function setEditTurn(turn) {
+  editTurn = turn;
+  render();
+}
+
+function movePiece(from, to) {
+  if (from === to || editBoard[from] === ".") return;
+  editBoard[to] = editBoard[from];
+  editBoard[from] = ".";
+}
+
+function editClick(index) {
+  if (tool === "erase") {
+    editBoard[index] = ".";
+  } else if (tool !== "move") {
+    editBoard[index] = tool;
+  } else if (picked === null) {
+    if (editBoard[index] !== ".") picked = index;
+  } else {
+    movePiece(picked, index);
+    picked = null;
+  }
+  render();
+}
+
+function editFen(cells, turn) {
+  const ranks = [];
+  for (let row = 0; row < 8; row++) {
+    let rank = "";
+    let empty = 0;
+    for (const piece of cells.slice(row * 8, row * 8 + 8)) {
+      if (piece === ".") {
+        empty++;
+        continue;
+      }
+      rank += (empty || "") + piece;
+      empty = 0;
+    }
+    ranks.push(rank + (empty || ""));
+  }
+
+  let castling = "";
+  if (cells[60] === "K" && cells[63] === "R") castling += "K";
+  if (cells[60] === "K" && cells[56] === "R") castling += "Q";
+  if (cells[4] === "k" && cells[7] === "r") castling += "k";
+  if (cells[4] === "k" && cells[0] === "r") castling += "q";
+
+  return ranks.join("/") + " " + turn + " " + (castling || "-") + " - 0 1";
+}
+
+function renderPalette() {
+  const palette = document.getElementById("palette");
+  palette.style.display = editing ? "flex" : "none";
+  document.getElementById("edit").textContent = editing ? "cancel set up" : "set up position";
+  palette.innerHTML = "";
+  if (!editing) return;
+
+  const add = (label, chosen, action, extra) => {
+    const item = document.createElement("div");
+    item.className = "tool " + extra + (chosen ? " chosen" : "");
+    item.textContent = label;
+    item.onclick = action;
+    palette.appendChild(item);
+  };
+
+  add("move", tool === "move", () => setTool("move"), "word");
+  for (const piece of "KQRBNPkqrbnp") {
+    const colour = piece === piece.toUpperCase() ? "white" : "black";
+    add(GLYPHS[piece.toLowerCase()], tool === piece, () => setTool(piece), colour);
+  }
+  add("erase", tool === "erase", () => setTool("erase"), "word");
+  add("empty board", false, () => setEditBoard(EMPTY_BOARD), "word");
+  add("start position", false, () => setEditBoard(START_BOARD), "word");
+  add("white to move", editTurn === "w", () => setEditTurn("w"), "word");
+  add("black to move", editTurn === "b", () => setEditTurn("b"), "word");
+}
+
+async function newGame(side) {
+  if (busy) return;
+  if (editing) document.getElementById("fen").value = editFen(editBoard, editTurn);
+  const previous = start;
+  start = document.getElementById("fen").value.trim();
+
+  if (!(await send([], false))) {
+    start = previous;
+    return;
+  }
+
+  editing = false;
+  me = side;
+  flipped = false;
+  engineMovedFirst = game.status === "playing" && game.turn !== me;
+  render();
+  if (engineMovedFirst) await send([], true);
+}
+
+function undo() {
+  if (!game || busy || editing) return;
+  const keep = game.moves.length - (game.turn === me ? 2 : 1);
+  send(game.moves.slice(0, Math.max(keep, engineMovedFirst ? 1 : 0)), false);
+}
+
+function squareName(index) {
+  return "abcdefgh"[index % 8] + (8 - Math.floor(index / 8));
+}
+
+function click(index) {
+  if (editing) return;
+  if (!game || busy || game.status !== "playing" || game.turn !== me) return;
+  const name = squareName(index);
+  const options = selected ? game.legal.filter((mv) => mv.startsWith(selected + name)) : [];
+
+  if (options.length === 0) {
+    selected = game.legal.some((mv) => mv.startsWith(name)) ? name : null;
+    render();
+    return;
+  }
+
+  let move = options[0];
+  if (options.length > 1) {
+    const piece = (prompt("promote to q, r, b or n", "q") || "q").toLowerCase();
+    move = options.find((mv) => mv.endsWith(piece)) || options[0];
+  }
+  playMove(move);
+}
+
+function render() {
+  renderPalette();
+  const board = document.getElementById("board");
+  board.innerHTML = "";
+  const cells = editing ? editBoard : game ? game.board : null;
+  if (!cells) return;
+
+  const last = (!editing && game.moves[game.moves.length - 1]) || "";
+  const targets =
+    !editing && selected ? game.legal.filter((mv) => mv.startsWith(selected)).map((mv) => mv.slice(2, 4)) : [];
+  const order = [...Array(64).keys()];
+  if ((me === "black") !== flipped) order.reverse();
+
+  for (const index of order) {
+    const piece = cells[index];
+    const name = squareName(index);
+    const square = document.createElement("div");
+    square.className = "square " + ((index + Math.floor(index / 8)) % 2 ? "dark" : "light");
+    if (piece !== ".") {
+      square.textContent = GLYPHS[piece.toLowerCase()];
+      square.classList.add(piece === piece.toUpperCase() ? "white" : "black");
+    }
+
+    if (editing) {
+      if (index === picked) square.classList.add("selected");
+      square.onclick = () => editClick(index);
+      square.draggable = piece !== ".";
+      square.ondragstart = (event) => event.dataTransfer.setData("text/plain", String(index));
+      square.ondragover = (event) => event.preventDefault();
+      square.ondrop = (event) => {
+        event.preventDefault();
+        movePiece(parseInt(event.dataTransfer.getData("text/plain")), index);
+        picked = null;
+        render();
+      };
+    } else {
+      if (name === selected) square.classList.add("selected");
+      if (targets.includes(name)) square.classList.add("target");
+      if (last.slice(0, 2) === name || last.slice(2, 4) === name) square.classList.add("last");
+      square.onclick = () => click(index);
+    }
+    board.appendChild(square);
+  }
+
+  if (editing) {
+    document.getElementById("status").textContent = busy
+      ? "..."
+      : "setting up: drag pieces, or pick one below and click squares. then press new game as white or black.";
+    document.getElementById("moves").textContent = editFen(editBoard, editTurn);
+    return;
+  }
+
+  let status = busy ? (thinking ? "jerry is thinking..." : "...") : game.turn + " to move";
+  if (!busy && game.status === "checkmate") status = "checkmate, " + (game.turn === "white" ? "black" : "white") + " wins";
+  if (!busy && (game.status === "stalemate" || game.status.startsWith("draw"))) status = game.status;
+  if (!busy && game.status === "playing" && game.check) status += " (check)";
+  if (!busy && game.engine_move) status += " | jerry played " + game.engine_move + " (" + game.engine_score.toFixed(2) + " for jerry)";
+  document.getElementById("status").textContent = status;
+  document.getElementById("moves").textContent = game.moves.join(" ");
+}
+
+newGame("white");
+</script>

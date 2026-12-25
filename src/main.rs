@@ -9,7 +9,30 @@ use eval::Model;
 use negamax::Search;
 
 fn board_after(moves: &[&str]) -> Result<Board, String> {
-    let mut board = Board::new().map_err(|error| format!("{error:?}"))?;
+    let (mut board, moves) = match moves {
+        [
+            "fen",
+            pieces,
+            turn,
+            castling,
+            en_passant,
+            halfmoves,
+            fullmoves,
+            rest @ ..,
+        ] => {
+            let fen = [
+                *pieces,
+                *turn,
+                *castling,
+                *en_passant,
+                *halfmoves,
+                *fullmoves,
+            ]
+            .join(" ");
+            (Board::from_fen(&fen)?, rest)
+        }
+        _ => (Board::new().map_err(|error| format!("{error:?}"))?, moves),
+    };
 
     for mv in moves {
         pgn::play(&mut board, mv)?;
@@ -112,14 +135,20 @@ fn main() -> Result<(), String> {
             print_state(&mut board_after(moves)?);
             Ok(())
         }
+        ["show", model_path] => {
+            Model::load(model_path)?.show();
+            Ok(())
+        }
         _ => {
             println!("{}\n", Board::new().map_err(|error| format!("{error:?}"))?);
             println!("jerry train <games.pgn> <model.txt>");
             println!("jerry eval <model.txt> [moves in SAN...]");
+            println!("jerry show <model.txt>");
             println!("jerry best <model.txt> <depth> [moves in SAN...]");
             println!("jerry state [moves...]");
             println!("jerry serve <model.txt>");
             println!("moves can be SAN (Nf3) or coordinates (g1f3)");
+            println!("start from a position by putting fen <six FEN fields> before the moves");
             Ok(())
         }
     }
