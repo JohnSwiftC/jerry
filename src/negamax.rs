@@ -12,6 +12,7 @@ const VICTIM_ORDER: &str = "QRBNP";
 const REDUCTION_MIN_DEPTH: u32 = 3;
 const REDUCTION_AFTER_MOVES: usize = 3;
 const BIGGER_REDUCTION_AFTER_MOVES: usize = 8;
+const BIGGER_REDUCTION_MIN_DEPTH: u32 = 6;
 
 type MoveId = ((u8, u8), (u8, u8), MoveKind);
 
@@ -231,6 +232,7 @@ impl<'a> Search<'a> {
         }
 
         let mut best = None;
+        let killers = self.killers.get(ply).copied().unwrap_or_default();
 
         for (index, mv) in moves.into_iter().enumerate() {
             board.make_move(mv).expect("legal move is on the board");
@@ -241,9 +243,12 @@ impl<'a> Search<'a> {
                 let reducible = depth >= REDUCTION_MIN_DEPTH
                     && index >= REDUCTION_AFTER_MOVES
                     && !is_loud(&mv)
+                    && !killers.contains(&Some(id(&mv)))
                     && !in_check
                     && !board.in_check(board.turn());
-                let reduction = match (reducible, index >= BIGGER_REDUCTION_AFTER_MOVES) {
+                let bigger = depth >= BIGGER_REDUCTION_MIN_DEPTH
+                    && index >= BIGGER_REDUCTION_AFTER_MOVES;
+                let reduction = match (reducible, bigger) {
                     (false, _) => 0,
                     (true, false) => 1,
                     (true, true) => 2,
