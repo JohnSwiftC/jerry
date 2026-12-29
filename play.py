@@ -10,6 +10,7 @@ ENGINE = ROOT / "target" / "release" / ("jerry.exe" if sys.platform == "win32" e
 MODEL = sys.argv[1] if len(sys.argv) > 1 else str(ROOT / "model.txt")
 PORT = 8000
 MOVE = re.compile(r"^[a-h][1-8][a-h][1-8][qrbn]?$")
+LIMIT = re.compile(r"^[0-9]{1,6}(ms)?$")
 FEN = re.compile(r"^[pnbrqkPNBRQK1-8/]+ [wb] (-|[KQkq]+) (-|[a-h][36]) \d+ \d+$")
 
 
@@ -66,12 +67,12 @@ def state(start, moves):
     }
 
 
-def play(start, moves, depth, reply):
+def play(start, moves, limit, reply):
     current = state(start, moves)
     if not reply or current["status"] != "playing":
         return current
 
-    _, move, score = engine("best", str(depth), *start, *moves)[0].split()
+    _, move, score = engine("best", limit, *start, *moves)[0].split()
     after = state(start, moves + [move])
     after["engine_move"] = move
     after["engine_score"] = float(score)
@@ -94,11 +95,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             moves = [str(move) for move in request["moves"]]
-            depth = max(1, int(request.get("depth", 4)))
+            limit = str(request.get("limit", "4")).strip()
+            if not LIMIT.match(limit):
+                raise ValueError("limit must be a depth like 6 or a time like 500ms")
             if not all(MOVE.match(move) for move in moves):
                 raise ValueError("bad move")
             start = start_words(request.get("fen"))
-            self.send(200, json.dumps(play(start, moves, depth, bool(request.get("reply")))), "application/json")
+            self.send(200, json.dumps(play(start, moves, limit, bool(request.get("reply")))), "application/json")
         except (ValueError, KeyError, TypeError) as error:
             self.send(400, json.dumps({"error": str(error)}), "application/json")
 

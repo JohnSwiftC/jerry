@@ -27,7 +27,7 @@
   <button onclick="undo()">undo</button>
   <button onclick="flip()">flip board</button>
   <button id="edit" onclick="toggleEdit()">set up position</button>
-  <label>depth <input id="depth" type="number" min="1" step="1" value="4" style="width: 4em"></label>
+  <label title="a depth like 6, or thinking time like 500ms">depth or time <input id="limit" value="500ms" style="width: 5em"></label>
 </div>
 <div style="margin: 0 12px 12px">
   <input id="fen" placeholder="optional start position (FEN), used by the next new game" style="width: 30em">
@@ -60,7 +60,7 @@ async function send(moves, reply) {
   render();
   const response = await fetch("/", {
     method: "POST",
-    body: JSON.stringify({ moves, reply, fen: start, depth: parseInt(document.getElementById("depth").value) || 4 }),
+    body: JSON.stringify({ moves, reply, fen: start, limit: document.getElementById("limit").value.trim() || "500ms" }),
   });
   const data = await response.json();
   busy = false;

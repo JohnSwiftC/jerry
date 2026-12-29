@@ -1,5 +1,6 @@
 use crate::chess::{Board, Move, MoveKind, Piece};
 use crate::eval::Model;
+use std::time::{Duration, Instant};
 
 const MATE_SCORE: f32 = 1000.0;
 const MATE_THRESHOLD: f32 = 900.0;
@@ -15,6 +16,27 @@ const BIGGER_REDUCTION_AFTER_MOVES: usize = 8;
 const BIGGER_REDUCTION_MIN_DEPTH: u32 = 6;
 
 type MoveId = ((u8, u8), (u8, u8), MoveKind);
+
+const CLOCK_CHECK_INTERVAL: u64 = 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Limit {
+    Depth(u32),
+    Time(Duration),
+}
+
+impl Limit {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let bad = || format!("bad limit {text}, use a depth like 6 or a time like 500ms");
+        match text.strip_suffix("ms") {
+            Some(millis) => millis
+                .parse()
+                .map(|millis| Limit::Time(Duration::from_millis(millis)))
+                .map_err(|_| bad()),
+            None => text.parse().map(Limit::Depth).map_err(|_| bad()),
+        }
+    }
+}
 
 fn id(mv: &Move) -> MoveId {
     (mv.from, mv.to, mv.kind)
@@ -62,6 +84,9 @@ pub struct Search<'a> {
     killers: [[Option<MoveId>; 2]; MAX_PLY],
     history: [[u32; 64]; 13],
     pub nodes: u64,
+    pub depth_reached: u32,
+    deadline: Option<Instant>,
+    stopped: bool,
 }
 
 impl<'a> Search<'a> {
@@ -72,7 +97,19 @@ impl<'a> Search<'a> {
             killers: [[None; 2]; MAX_PLY],
             history: [[0; 64]; 13],
             nodes: 0,
+            depth_reached: 0,
+            deadline: None,
+            stopped: false,
         }
+    }
+
+    fn out_of_time(&mut self) -> bool {
+        if !self.stopped && self.nodes % CLOCK_CHECK_INTERVAL == 0 {
+            self.stopped = self
+                .deadline
+                .is_some_and(|deadline| Instant::now() >= deadline);
+        }
+        self.stopped
     }
 
     fn lookup(&self, hash: u64) -> Option<Entry> {
@@ -125,7 +162,7 @@ impl<'a> Search<'a> {
     pub fn quiescence(&mut self, board: &mut Board, ply: usize, mut alpha: f32, beta: f32) -> f32 {
         self.nodes += 1;
 
-        if board.is_insufficient_material() {
+        if self.out_of_time() || board.is_insufficient_material() {
             return 0.0;
         }
 
@@ -181,6 +218,9 @@ impl<'a> Search<'a> {
         }
 
         self.nodes += 1;
+        if self.out_of_time() {
+            return 0.0;
+        }
         let hash = board.hash();
         let entry = self.lookup(hash);
 
@@ -226,6 +266,9 @@ impl<'a> Search<'a> {
             );
             board.undo_null_move(en_passant);
 
+            if self.stopped {
+                return 0.0;
+            }
             if score >= beta {
                 return beta;
             }
@@ -280,6 +323,9 @@ impl<'a> Search<'a> {
 
             board.undo_move(mv).expect("legal move is on the board");
 
+            if self.stopped {
+                return 0.0;
+            }
             if score >= beta {
                 if mv.piece_taken.is_none() {
                     self.remember_killer(ply, id(&mv));
@@ -320,6 +366,9 @@ impl<'a> Search<'a> {
             let score = -self.negamax(board, depth - 1, 1, f32::NEG_INFINITY, -alpha, true);
             board.undo_move(mv).expect("legal move is on the board");
 
+            if self.stopped {
+                break;
+            }
             if best.is_none() || score > alpha {
                 alpha = score;
                 best = Some((mv, score));
@@ -330,22 +379,56 @@ impl<'a> Search<'a> {
     }
 
     pub fn best_move(&mut self, board: &mut Board, max_depth: u32) -> Option<(Move, f32)> {
+        self.best_move_within(board, Limit::Depth(max_depth))
+    }
+
+    pub fn best_move_within(&mut self, board: &mut Board, limit: Limit) -> Option<(Move, f32)> {
         self.killers = [[None; 2]; MAX_PLY];
         self.history = [[0; 64]; 13];
         self.nodes = 0;
+        self.depth_reached = 0;
+        self.deadline = None;
+        self.stopped = false;
+
+        let started = Instant::now();
+        let (max_depth, budget) = match limit {
+            Limit::Depth(depth) => (depth.max(1), None),
+            Limit::Time(budget) => (MAX_PLY as u32, Some(budget)),
+        };
 
         let mut best = None;
 
-        for depth in 1..=max_depth.max(1) {
+        for depth in 1..=max_depth {
             let first = best.as_ref().map(|(mv, _)| id(mv));
-            best = self.root(board, depth, first);
+            let found = self.root(board, depth, first);
+
+            // A cut-short depth still tried the previous best move first, so
+            // anything it found is at least as good as what we had.
+            if found.is_some() {
+                best = found;
+            }
+            if self.stopped {
+                break;
+            }
+            self.depth_reached = depth;
 
             match best {
                 Some((_, score)) if score.abs() < MATE_THRESHOLD => {}
                 _ => break,
             }
+
+            // The first depth always finishes, so there is always a move to play.
+            // After that, don't start a depth that is unlikely to finish.
+            if let Some(budget) = budget {
+                if started.elapsed() * 2 >= budget {
+                    break;
+                }
+                self.deadline = Some(started + budget);
+            }
         }
 
+        self.deadline = None;
+        self.stopped = false;
         best
     }
 }
@@ -520,6 +603,49 @@ mod tests {
 
         best_move(&mut board, &material_model(), 3);
         assert_eq!(board.to_string(), before);
+    }
+
+    #[test]
+    fn limit_parses_depths_and_times() {
+        assert_eq!(Limit::parse("6"), Ok(Limit::Depth(6)));
+        assert_eq!(
+            Limit::parse("250ms"),
+            Ok(Limit::Time(Duration::from_millis(250)))
+        );
+        assert!(Limit::parse("fast").is_err());
+    }
+
+    #[test]
+    fn a_time_limit_stops_the_search_and_still_gives_a_move() {
+        let model = material_model();
+        let mut search = Search::new(&model);
+        let mut board = board_after(&["e4", "e5", "Nf3", "Nc6", "Bc4", "Bc5"]);
+        let before = board.hash();
+
+        let started = Instant::now();
+        let found = search.best_move_within(&mut board, Limit::Time(Duration::from_millis(50)));
+
+        assert!(found.is_some());
+        assert!(search.depth_reached >= 1);
+        assert!(started.elapsed() < Duration::from_millis(1000));
+        assert_eq!(board.hash(), before);
+    }
+
+    #[test]
+    fn a_time_limit_searches_deeper_with_fewer_pieces() {
+        let model = material_model();
+        let budget = Limit::Time(Duration::from_millis(100));
+
+        let mut search = Search::new(&model);
+        let mut opening = board_after(&["e4", "e5", "Nf3", "Nc6", "Bc4", "Bc5"]);
+        search.best_move_within(&mut opening, budget);
+        let opening_depth = search.depth_reached;
+
+        let mut search = Search::new(&model);
+        let mut endgame = Board::from_fen("8/5k2/8/3p4/8/2P5/5K2/8 w - - 0 1").unwrap();
+        search.best_move_within(&mut endgame, budget);
+
+        assert!(search.depth_reached > opening_depth);
     }
 
     #[test]

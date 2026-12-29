@@ -6,7 +6,7 @@ pub mod train;
 
 use chess::{Board, Draw};
 use eval::Model;
-use negamax::Search;
+use negamax::{Limit, Search};
 
 fn board_after(moves: &[&str]) -> Result<Board, String> {
     let (mut board, moves) = match moves {
@@ -72,11 +72,11 @@ fn print_state(board: &mut Board) {
 fn serve(search: &mut Search, words: &[&str]) -> Result<(), String> {
     match words {
         ["state", moves @ ..] => print_state(&mut board_after(moves)?),
-        ["best", depth, moves @ ..] => {
-            let depth: u32 = depth.parse().map_err(|_| format!("bad depth {depth}"))?;
+        ["best", limit, moves @ ..] => {
+            let limit = Limit::parse(limit)?;
             let mut board = board_after(moves)?;
 
-            match search.best_move(&mut board, depth) {
+            match search.best_move_within(&mut board, limit) {
                 Some((mv, score)) => println!("best {mv} {score}"),
                 None => println!("best none"),
             }
@@ -101,19 +101,22 @@ fn main() -> Result<(), String> {
             model.explain(&board);
             Ok(())
         }
-        ["best", model_path, depth, moves @ ..] => {
+        ["best", model_path, limit, moves @ ..] => {
             let model = Model::load(model_path)?;
-            let depth: u32 = depth.parse().map_err(|_| format!("bad depth {depth}"))?;
+            let limit = Limit::parse(limit)?;
             let mut board = board_after(moves)?;
 
             let mut search = Search::new(&model);
 
             println!("{board}\n");
-            match search.best_move(&mut board, depth) {
+            match search.best_move_within(&mut board, limit) {
                 Some((mv, score)) => println!("best move {mv}, score {score:.3}"),
                 None => println!("no legal moves"),
             }
-            println!("{} positions searched", search.nodes);
+            println!(
+                "{} positions searched, depth {} completed",
+                search.nodes, search.depth_reached
+            );
             Ok(())
         }
         ["serve", model_path] => {
@@ -144,7 +147,7 @@ fn main() -> Result<(), String> {
             println!("jerry train <games.pgn> <model.txt>");
             println!("jerry eval <model.txt> [moves in SAN...]");
             println!("jerry show <model.txt>");
-            println!("jerry best <model.txt> <depth> [moves in SAN...]");
+            println!("jerry best <model.txt> <depth | time like 500ms> [moves in SAN...]");
             println!("jerry state [moves...]");
             println!("jerry serve <model.txt>");
             println!("moves can be SAN (Nf3) or coordinates (g1f3)");
